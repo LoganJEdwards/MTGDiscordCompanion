@@ -10,3 +10,5 @@ __pycache__/
 
 # SQLite database
 commander_companion.db
+commander_companion_backup.db
+*.db-journal

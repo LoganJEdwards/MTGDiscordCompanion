@@ -1,30 +1,32 @@
-import os
-import discord
+"""Discord bot entry point for the MTG Commander Companion."""
 
-from discord.ext import commands
+import os
+
+import discord
 from discord import app_commands
+from discord.ext import commands
 from dotenv import load_dotenv
 
 import database
 from match_views import MatchSetupView
 
-# Load environment variables from .env
+# Load configuration values from the local environment.
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 GUILD_ID = os.getenv("GUILD_ID")
 
-# Check that configuration exists
+# Fail fast when required configuration is missing.
 if not TOKEN:
     raise ValueError("Missing DISCORD_TOKEN in .env file")
 
 if not GUILD_ID:
     raise ValueError("Missing GUILD_ID in .env file")
 
-# Development server
+# Limit application commands to the configured development server.
 GUILD = discord.Object(id=int(GUILD_ID))
 
-# Configure bot
+# Configure the bot and command groups.
 intents = discord.Intents.default()
 
 bot = commands.Bot(
@@ -32,13 +34,11 @@ bot = commands.Bot(
     intents=intents
 )
 
-# Deck command group
 deck_group = app_commands.Group(
     name="deck",
     description="Manage your Commander decks"
 )
 
-# Match command group
 match_group = app_commands.Group(
     name="match",
     description="Record and review Commander matches"
@@ -49,9 +49,15 @@ stats_group = app_commands.Group(
     description="View Commander player and deck statistics"
 )
 
-# Runs when the bot connects to Discord
+
+# ---------------------------------------------------------------------------
+# Bot lifecycle and general commands
+# ---------------------------------------------------------------------------
+
+
 @bot.event
 async def on_ready():
+    """Initialize the database and synchronize guild commands."""
     database.initialize_database()
 
     synced = await bot.tree.sync(guild=GUILD)
@@ -65,52 +71,42 @@ async def on_ready():
         print(f"- /{command.name}")
 
 
-# /ping command
 @bot.tree.command(
     name="ping",
     description="Check if Commander Companion is online",
     guild=GUILD
 )
 async def ping(interaction: discord.Interaction):
+    """Report whether the bot is available."""
     await interaction.response.send_message(
         "Pong! Commander Companion is online."
     )
 
 
-# /hello command
-@bot.tree.command(
-    name="hello",
-    description="Say hello to Commander Companion",
-    guild=GUILD
-)
-async def hello(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        f"Hello, {interaction.user.mention}! "
-        "Welcome to Commander Companion."
-    )
-
-
-# /about command
 @bot.tree.command(
     name="about",
     description="Learn about Commander Companion",
     guild=GUILD
 )
 async def about(interaction: discord.Interaction):
+    """Describe the bot's available features."""
     await interaction.response.send_message(
         "**Commander Companion**\n"
         "A Magic: The Gathering Commander game tracker.\n\n"
-        "Current features:\n"
-        "- Commander deck registration\n"
-        "- Deck listing\n\n"
-        "Planned features:\n"
-        "- Match recording\n"
-        "- Player statistics\n"
-        "- Deck performance tracking"
+        "Available features:\n"
+        "- Commander deck registration, listing, editing, and deletion\n"
+        "- Interactive match recording\n"
+        "- Match history\n"
+        "- Player and deck statistics\n"
+        "- Player leaderboard"
     )
 
 
-# /deck add command
+# ---------------------------------------------------------------------------
+# Deck commands
+# ---------------------------------------------------------------------------
+
+
 @deck_group.command(
     name="add",
     description="Register one of your Commander decks"
@@ -124,6 +120,7 @@ async def deck_add(
     deck_name: str,
     commander: str
 ):
+    """Register a new deck for the interacting user."""
     success = database.add_deck(
         discord_id=interaction.user.id,
         username=interaction.user.display_name,
@@ -145,12 +142,12 @@ async def deck_add(
         )
 
 
-# /deck list command
 @deck_group.command(
     name="list",
     description="View your registered Commander decks"
 )
 async def deck_list(interaction: discord.Interaction):
+    """List all decks registered to the interacting user."""
     decks = database.get_player_decks(interaction.user.id)
 
     if not decks:
@@ -176,8 +173,6 @@ async def deck_list(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
-
-# /deck view command
 @deck_group.command(
     name="view",
     description="View details about one of your Commander decks"
@@ -189,6 +184,7 @@ async def deck_view(
     interaction: discord.Interaction,
     deck_name: str
 ):
+    """Display the details of one of the user's decks."""
     deck = database.get_player_deck(
         interaction.user.id,
         deck_name
@@ -200,6 +196,15 @@ async def deck_view(
             ephemeral=True
         )
         return
+
+    deck_stats = database.get_deck_stats(
+        interaction.user.id,
+        deck["deck_id"]
+    )
+    games = deck_stats["games_played"] if deck_stats else 0
+    wins = deck_stats["wins"] if deck_stats else 0
+    losses = deck_stats["losses"] if deck_stats else 0
+    win_percentage = (wins / games * 100) if games else 0
 
     embed = discord.Embed(
         title=deck["deck_name"],
@@ -214,15 +219,32 @@ async def deck_view(
     )
 
     embed.add_field(
-        name="Deck ID",
-        value=deck["deck_id"],
+        name="Games Played",
+        value=str(games),
+        inline=False
+    )
+
+    embed.add_field(
+        name="W/L",
+        value=f"{wins}/{losses}",
+        inline=False
+    )
+
+    embed.add_field(
+        name="Win Percentage",
+        value=f"{win_percentage:.1f}%",
+        inline=False
+    )
+
+    embed.add_field(
+        name="Deck Creator",
+        value=deck["deck_creator"],
         inline=False
     )
 
     await interaction.response.send_message(embed=embed)
 
 
-# /deck edit command
 @deck_group.command(
     name="edit",
     description="Edit one of your registered Commander decks"
@@ -238,6 +260,7 @@ async def deck_edit(
     new_name: str | None = None,
     new_commander: str | None = None
 ):
+    """Update a deck's name, commander, or both."""
     if new_name is None and new_commander is None:
         await interaction.response.send_message(
             "You must provide a new deck name or commander.",
@@ -267,12 +290,17 @@ async def deck_edit(
         )
 
 
-# /match record command
+# ---------------------------------------------------------------------------
+# Match commands
+# ---------------------------------------------------------------------------
+
+
 @match_group.command(
     name="record",
     description="Record a Commander match"
 )
 async def match_record(interaction: discord.Interaction):
+    """Open the interactive match setup for the interacting user."""
 
     # Make sure the recorder has at least one registered deck.
     decks = database.get_player_decks(interaction.user.id)
@@ -296,15 +324,15 @@ async def match_record(interaction: discord.Interaction):
         view=view,
         ephemeral=True
     )
+    view.message = await interaction.original_response()
 
-
-# /match history command
 
 @match_group.command(
     name="history",
     description="View recent Commander matches"
 )
 async def match_history(interaction: discord.Interaction):
+    """Display the ten most recently recorded matches."""
     matches = database.get_match_history(limit=10)
 
     if not matches:
@@ -368,7 +396,11 @@ async def match_history(interaction: discord.Interaction):
     )
 
 
-# /deck delete command
+# ---------------------------------------------------------------------------
+# Additional deck command
+# ---------------------------------------------------------------------------
+
+
 @deck_group.command(
     name="delete",
     description="Delete one of your registered Commander decks"
@@ -380,6 +412,7 @@ async def deck_delete(
     interaction: discord.Interaction,
     deck_name: str
 ):
+    """Delete a deck registered to the interacting user."""
     success = database.delete_deck(
         discord_id=interaction.user.id,
         deck_name=deck_name
@@ -398,6 +431,10 @@ async def deck_delete(
         )
 
 
+# ---------------------------------------------------------------------------
+# Statistics commands
+# ---------------------------------------------------------------------------
+
 
 @stats_group.command(
     name="player",
@@ -408,6 +445,7 @@ async def stats_player(
     interaction: discord.Interaction,
     player: str
 ):
+    """Display overall and per-deck statistics for a registered player."""
     stats = database.get_player_stats(player)
 
     if stats is None:
@@ -490,9 +528,13 @@ async def stats_player(
 
 @stats_player.autocomplete("player")
 async def stats_player_autocomplete(
-    interaction: discord.Interaction,
+    _interaction: discord.Interaction,
     current: str
 ):
+    """Suggest registered players whose names match the typed text."""
+    # Retain the required Discord callback parameter even though this
+    # autocomplete routine only needs the user's current text.
+    _ = _interaction
     players = database.get_registered_players_with_decks()
 
     return [
@@ -510,6 +552,7 @@ async def stats_player_autocomplete(
     description="View the Commander player leaderboard"
 )
 async def stats_leaderboard(interaction: discord.Interaction):
+    """Display the player leaderboard ordered by wins and win rate."""
     players = database.get_player_leaderboard(limit=10)
 
     if not players:
@@ -555,5 +598,6 @@ bot.tree.add_command(deck_group, guild=GUILD)
 bot.tree.add_command(match_group, guild=GUILD)
 bot.tree.add_command(stats_group, guild=GUILD)
 
-# Start the bot
-bot.run(TOKEN)
+# Start the bot only when this file is executed directly.
+if __name__ == "__main__":
+    bot.run(TOKEN)

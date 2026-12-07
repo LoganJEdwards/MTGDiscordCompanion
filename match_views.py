@@ -1,9 +1,16 @@
 
+"""Interactive Discord UI for recording Commander matches."""
+
+import sqlite3
+
 import discord
+
 import database
 
 
 class MatchSetupView(discord.ui.View):
+    """Guide a match owner through participant, winner, and save steps."""
+
     def __init__(self, owner_id, owner_name):
         super().__init__(timeout=300)
 
@@ -16,7 +23,19 @@ class MatchSetupView(discord.ui.View):
 
         self.refresh()
 
+    async def on_timeout(self):
+        """Disable expired controls and update the original response."""
+        for item in self.children:
+            item.disabled = True
+
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
     async def interaction_check(self, interaction):
+        """Allow only the user who started the setup to control it."""
         if str(interaction.user.id) != self.owner_id:
             await interaction.response.send_message(
                 "Only the person who started this match can control it.",
@@ -27,6 +46,7 @@ class MatchSetupView(discord.ui.View):
         return True
 
     def refresh(self):
+        """Replace the current controls with controls for the active stage."""
         self.clear_items()
 
         if self.stage == "recorder_deck":
@@ -45,6 +65,7 @@ class MatchSetupView(discord.ui.View):
             self.show_confirmation()
 
     def show_recorder_decks(self):
+        """Show the match owner's registered decks."""
         decks = database.get_player_decks(self.owner_id)
 
         options = [
@@ -97,6 +118,7 @@ class MatchSetupView(discord.ui.View):
         self.add_item(select)
 
     def show_other_decks(self):
+        """Show the selected registered player's decks."""
         player = self.pending_player
         decks = database.get_player_decks(player["discord_id"])
 
@@ -151,12 +173,13 @@ class MatchSetupView(discord.ui.View):
         self.add_item(select)
 
     def show_participant_options(self):
+        """Show options for adding registered or anonymous participants."""
         if len(self.participants) >= 4:
             self.stage = "winner"
             self.refresh()
             return
 
-        registered = database.get_registered_players()
+        registered = database.get_registered_players_with_decks()
 
         existing_ids = {
             participant.get("player_id")
@@ -268,6 +291,7 @@ class MatchSetupView(discord.ui.View):
             self.add_item(finish_button)
 
     def show_winner_selection(self):
+        """Show a selector for choosing the match winner."""
         options = []
 
         for index, participant in enumerate(self.participants):
@@ -304,6 +328,7 @@ class MatchSetupView(discord.ui.View):
         self.add_item(select)
 
     def show_confirmation(self):
+        """Show save and cancel controls for the completed setup."""
         confirm_button = discord.ui.Button(
             label="Confirm and Save Match",
             style=discord.ButtonStyle.success
@@ -328,9 +353,14 @@ class MatchSetupView(discord.ui.View):
                     view=None
                 )
 
-            except (ValueError, Exception) as error:
+            except ValueError as error:
                 await interaction.response.send_message(
                     f"Unable to save match: {error}",
+                    ephemeral=True
+                )
+            except sqlite3.Error:
+                await interaction.response.send_message(
+                    "A database error occurred while saving the match.",
                     ephemeral=True
                 )
 
@@ -349,6 +379,7 @@ class MatchSetupView(discord.ui.View):
         self.add_item(cancel_button)
 
     def get_status(self):
+        """Return formatted status text describing the setup state."""
         lines = ["**Match Participants**"]
 
         for index, participant in enumerate(self.participants, start=1):
